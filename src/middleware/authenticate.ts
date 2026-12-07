@@ -14,6 +14,7 @@ export function authenticate(req: Request, res: Response, next: NextFunction) {
     const secret = process.env.JWT_SECRET
     if (!secret) throw new Error('JWT_SECRET is missing.')
     const payload = jwt.verify(token, secret) as TokenPayload
+    if (typeof payload?.userId !== 'string' || !payload.userId) throw new Error('Invalid token payload')
     req.userId = payload.userId
     next()
   } catch {

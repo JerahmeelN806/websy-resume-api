@@ -18,8 +18,18 @@ const resumeSchema = z.object({
 
 const paginationSchema = z.object({
   page: z.coerce.number().int().positive().default(1),
-  limit: z.coerce.number().int().min(1).max(50).default(10),
+  limit: z.coerce.number().int().min(1).max(50).default(12),
+  search: z.string().trim().max(100).default(''),
+  sort: z.enum(['updated_desc', 'updated_asc', 'name_asc', 'name_desc', 'created_desc']).default('updated_desc'),
 })
+
+const sortOptions = {
+  updated_desc: { updatedAt: 'desc' },
+  updated_asc: { updatedAt: 'asc' },
+  name_asc: { title: 'asc' },
+  name_desc: { title: 'desc' },
+  created_desc: { createdAt: 'desc' },
+} as const
 
 function resumeIdFromRequest(req: Request) {
   const { id } = req.params
@@ -29,13 +39,32 @@ function resumeIdFromRequest(req: Request) {
 export async function listResumes(req: Request, res: Response) {
   const parsed = paginationSchema.safeParse(req.query)
   if (!parsed.success) return res.status(400).json({ error: { message: 'Please check the pagination values.', details: parsed.error.flatten() } })
-  const { page, limit } = parsed.data
-  const where = { userId: req.userId! }
+  const { page, limit, search, sort } = parsed.data
+  const where: Prisma.ResumeWhereInput = {
+    userId: req.userId!,
+    ...(search ? { title: { contains: search, mode: 'insensitive' } } : {}),
+  }
   const [resumes, total] = await prisma.$transaction([
-    prisma.resume.findMany({ where, orderBy: { updatedAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
+    prisma.resume.findMany({ where, orderBy: sortOptions[sort], skip: (page - 1) * limit, take: limit }),
     prisma.resume.count({ where }),
   ])
   return res.json({ resumes, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } })
+}
+
+export async function duplicateResume(req: Request, res: Response) {
+  const source = await prisma.resume.findFirst({ where: { id: resumeIdFromRequest(req), userId: req.userId! } })
+  if (!source) return res.status(404).json({ error: { message: 'Resume not found.' } })
+  const resume = await prisma.resume.create({
+    data: {
+      userId: req.userId!,
+      title: `${source.title} (Copy)`.slice(0, 150),
+      template: source.template,
+      data: source.data as Prisma.InputJsonValue,
+      isPublic: false,
+      publicSlug: null,
+    },
+  })
+  return res.status(201).json({ resume })
 }
 
 export async function createResume(req: Request, res: Response) {
