@@ -112,6 +112,9 @@ export async function renderResumePdf(input: DocumentInput, origin: URL, signal:
       loaded = true
       await page.emulateMedia({ media: 'print' })
       await page.evaluate(async (payload) => {
+        if (payload.kind === 'cover-letter' && Reflect.get(window, 'websySupportsCoverLetterPdf') !== true) {
+          throw new Error('Cover letter PDF renderer unavailable')
+        }
         const render = Reflect.get(window, 'websyRenderPdfV1')
         await render(payload)
       }, input)

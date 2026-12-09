@@ -27,6 +27,14 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
   const outbox = []
   const prompts = []
   const provider = createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/pdf-renderer.html') {
+      res.setHeader('content-type', 'text/html')
+      return res.end('<!doctype html><body><script src="/assets/legacy-renderer.js"></script></body>')
+    }
+    if (req.method === 'GET' && req.url === '/assets/legacy-renderer.js') {
+      res.setHeader('content-type', 'text/javascript')
+      return res.end('window.websyRenderPdfV1 = () => { document.body.textContent = "Legacy resume" }')
+    }
     const chunks = []
     for await (const part of req) chunks.push(part)
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -48,8 +56,9 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
     await db.exec(`
       INSERT INTO "User" ("id", "name", "email", "password")
       VALUES ('old-user', 'Existing Account', 'existing@example.com', 'unused-fixture-value');
-      INSERT INTO "Resume" ("id", "userId", "title", "data", "updatedAt")
-      VALUES ('old-resume', 'old-user', 'Existing Resume', '{"summary":"Keep this content"}', CURRENT_TIMESTAMP);
+      INSERT INTO "Resume" ("id", "userId", "title", "template", "data", "updatedAt")
+      VALUES ('old-resume', 'old-user', 'Existing Resume', 'Bronzor',
+        '{"summary":"Keep this content","design":{"paperSize":"Letter","accentColor":"#38583d"}}', CURRENT_TIMESTAMP);
       INSERT INTO "Application" ("id", "userId", "resumeId", "company", "role", "status", "notes", "updatedAt")
       VALUES ('old-application', 'old-user', 'old-resume', 'Old Studio', 'Designer', 'applied', 'Keep this note', CURRENT_TIMESTAMP);
     `)
@@ -57,19 +66,21 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
       await db.exec(await readFile(new URL(`${item.name}/migration.sql`, migrations), 'utf8'))
     }
     const migrated = await db.query(`
-      SELECT u."name", u."preferences", r."data"->>'summary' AS summary, a."notes", a."status"
+      SELECT u."name", u."preferences", r."template", r."data", a."notes", a."status"
       FROM "User" u JOIN "Resume" r ON r."userId" = u."id" JOIN "Application" a ON a."resumeId" = r."id"
       WHERE u."id" = 'old-user'
     `)
     assert.deepEqual(migrated.rows, [{
-      name: 'Existing Account', preferences: {}, summary: 'Keep this content', notes: 'Keep this note', status: 'applied',
+      name: 'Existing Account', preferences: {}, template: 'Bronzor',
+      data: { summary: 'Keep this content', design: { paperSize: 'Letter', accentColor: '#38583d' } },
+      notes: 'Keep this note', status: 'applied',
     }])
     assert.equal(await fetch(base + '/health').then(() => true, () => false), false, 'Fixture API port must be unused.')
     await socket.start()
     provider.listen(0, host)
     await once(provider, 'listening')
     const providerUrl = `http://${host}:${provider.address().port}`
-    api = spawn(process.env.WEBSY_TEST_NODE || process.execPath, ['dist/src/index.js'], {
+    const apiOptions = {
       cwd, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env, NODE_ENV: 'test', PORT: String(port), CLIENT_URL: 'http://127.0.0.1:4173',
@@ -81,21 +92,21 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
         ACCOUNT_LINK_ORIGIN: 'http://127.0.0.1:4173', SESSION_COOKIE_ENABLED: 'true', SESSION_COOKIE_SAMESITE: 'lax',
         AI_API_URL: providerUrl + '/assistant', AI_API_KEY: 'local-assistant-fixture', AI_MODEL: 'fixture-model', AI_PROVIDER_LABEL: 'Local test provider',
       },
-    })
-    let startupOutput = ''
-    const collect = chunk => { startupOutput = (startupOutput + chunk).slice(-3000) }
+    }
+    api = spawn(process.env.WEBSY_TEST_NODE || process.execPath, ['dist/src/index.js'], apiOptions)
+    let apiOutput = ''
+    const collect = chunk => { apiOutput += chunk }
     api.stdout.on('data', collect)
     api.stderr.on('data', collect)
-    let ready = false
-    for (let i = 0; i < 240; i++) {
-      if (await fetch(base + '/health').then(response => response.ok, () => false)) {
-        ready = true
-        break
+    async function waitForApi() {
+      for (let i = 0; i < 240; i++) {
+        if (await fetch(base + '/health').then(response => response.ok, () => false)) return
+        if (api.exitCode !== null) break
+        await new Promise(resolve => setTimeout(resolve, 100))
       }
-      if (api.exitCode !== null) break
-      await new Promise(resolve => setTimeout(resolve, 100))
+      assert.fail('Fixture API failed to start. ' + apiOutput.slice(-3000))
     }
-    assert.equal(ready, true, 'Fixture API failed to start. ' + startupOutput)
+    await waitForApi()
     const request = async (path, status, { method = 'GET', token, body, headers } = {}) => {
       const response = await fetch(base + path, {
         method,
@@ -106,11 +117,13 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
       assert.equal(response.status, status, JSON.stringify(json))
       return { response, json }
     }
+    const assertPublicUser = user => assert.deepEqual(Object.keys(user).sort(),
+      ['createdAt', 'email', 'emailVerifiedAt', 'id', 'name', 'preferences', 'username'])
     const signup = index => request('/api/auth/signup', 201, {
       method: 'POST',
       body: { name: 'Fixture User', username: `fixture-${index}`, email: `fixture-${index}@example.com`, password: 'fixture-password-only' },
     }).then(result => {
-      assert.equal(Object.hasOwn(result.json.user, 'password'), false)
+      assertPublicUser(result.json.user)
       return result.json.token
     })
     const [owner, other] = await Promise.all([signup(1), signup(2)])
@@ -224,6 +237,18 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
     assert.equal((await request(jobs, 200, { token: other })).json.total, 0)
     if (process.env.WEBSY_BROWSER_EXECUTABLE) {
       const pdfjs = await import(pathToFileURL(dependencies.resolve('pdfjs-dist/legacy/build/pdf.mjs')).href)
+      const { renderResumePdf } = await import('../dist/src/lib/pdfRenderer.js')
+      const renderLegacy = kind => renderResumePdf({ title: 'Rollout fixture', template: 'Ditgar', data: {}, paperSize: 'A4', kind },
+        new URL(providerUrl), AbortSignal.timeout(25_000))
+      const browserOverride = process.env.PDF_CHROMIUM_EXECUTABLE
+      process.env.PDF_CHROMIUM_EXECUTABLE = process.env.WEBSY_BROWSER_EXECUTABLE
+      try {
+        assert.equal((await renderLegacy()).subarray(0, 5).toString(), '%PDF-')
+        await assert.rejects(renderLegacy('cover-letter'), /Cover letter PDF renderer unavailable/)
+      } finally {
+        if (browserOverride === undefined) delete process.env.PDF_CHROMIUM_EXECUTABLE
+        else process.env.PDF_CHROMIUM_EXECUTABLE = browserOverride
+      }
       for (const layout of ['classic', 'folio', 'column']) {
         await request(letterPath, 200, { method: 'PATCH', token: owner, body: { data: { ...firstLetter.data, layout } } })
         const pdf = await fetch(base + letterPath + '/pdf', {
@@ -273,16 +298,19 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
     const suggestion = await request(assistant + '/suggest', 200, { method: 'POST', token: owner, body: { task: 'grammar', content: 'My example paragraph.', consent: true } })
     assert.equal(suggestion.json.suggestion, 'Fixture suggestion for review.')
     assert.deepEqual(JSON.parse(prompts[0].messages[1].content), { content: 'My example paragraph.', context: '' })
-    assert.equal(Object.hasOwn((await request('/api/auth/me', 200, { token: owner })).json.user, 'password'), false)
+    assertPublicUser((await request('/api/auth/me', 200, { token: owner })).json.user)
+    assertPublicUser((await request(account, 200, { token: owner })).json.user)
     assert.equal((await request(account + '/sessions', 200, { token: owner })).json.sessions[0].current, true)
     const currentPrivacySlug = await configure(['fullName'])
     const settings = { theme: 'dark', defaultTemplate: 'Ditgar', paperSize: 'A4', allowPublicSharing: false }
-    assert.equal((await request(account, 200, { method: 'PATCH', token: owner, body: { name: 'Updated Fixture', preferences: settings } })).json.user.preferences.theme, 'dark')
+    const updatedProfile = (await request(account, 200, { method: 'PATCH', token: owner, body: { name: 'Updated Fixture', preferences: settings } })).json.user
+    assertPublicUser(updatedProfile)
+    assert.equal(updatedProfile.preferences.theme, 'dark')
     await request(`/api/public/resumes/${currentPrivacySlug}`, 404)
     await request(sharing, 403, { method: 'PUT', token: owner, body: { contactFields: [] } })
     const exported = (await request(account + '/export', 200, { token: owner })).json
     assert.ok(exported.resumes.some(item => item.id === resume.id))
-    assert.equal(Object.hasOwn(exported.profile, 'password'), false)
+    assertPublicUser(exported.profile)
     assert.equal(JSON.stringify(exported).includes('fixture-2@example.com'), false)
 
     async function linkFor(subject, recipient) {
@@ -309,7 +337,7 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
     const cookieLogin = await request('/api/auth/login', 200, { method: 'POST', body: { email: address, password: newPassword }, headers: cookieHeaders })
     assert.equal(cookieLogin.json.cookieSession, true)
     assert.equal(Object.hasOwn(cookieLogin.json, 'token'), false)
-    assert.equal(Object.hasOwn(cookieLogin.json.user, 'password'), false)
+    assertPublicUser(cookieLogin.json.user)
     const issued = cookieLogin.response.headers.get('set-cookie')
     assert.match(issued, /HttpOnly/)
     const cookie = issued.split(';')[0]
@@ -317,11 +345,33 @@ test('career and account workflows with owner-isolated PostgreSQL fixtures', {
     await request(account, 403, { method: 'PATCH', headers: { cookie }, body: { name: 'Fixture' } })
     await request('/api/auth/logout', 204, { method: 'POST', headers: { ...cookieHeaders, cookie } })
     await request('/api/auth/me', 401, { headers: { cookie } })
-    const fresh = (await request('/api/auth/login', 200, { method: 'POST', body: { email: address, password: newPassword } })).json.token
+    const bearerLogin = (await request('/api/auth/login', 200, { method: 'POST', body: { email: address, password: newPassword } })).json
+    assertPublicUser(bearerLogin.user)
+    const fresh = bearerLogin.token
     await request(account, 403, { method: 'DELETE', token: fresh, body: { currentPassword: 'wrong', confirmation: 'DELETE' } })
     await request(account, 204, { method: 'DELETE', token: fresh, body: { currentPassword: newPassword, confirmation: 'DELETE' } })
     await request('/api/auth/me', 401, { token: fresh })
     await request('/api/auth/me', 200, { token: other })
+
+    const firstProcessStopped = once(api, 'exit')
+    api.kill()
+    await firstProcessStopped
+    for (const secret of [owner, other, fresh, cookie, verify, reset, newPassword, 'fixture-password-only']) {
+      assert.equal(apiOutput.includes(secret), false, 'Application logs omit fixture credentials.')
+    }
+    assert.equal(/\$2[aby]\$\d{2}\$[./0-9A-Za-z]{53}/.test(apiOutput), false, 'Application logs omit bcrypt hashes.')
+
+    apiOutput = ''
+    api = spawn(process.env.WEBSY_TEST_NODE || process.execPath, ['dist/src/index.js'], {
+      ...apiOptions, env: { ...apiOptions.env, EMAIL_API_KEY: '', AI_API_KEY: '' },
+    })
+    api.stdout.on('data', collect)
+    api.stderr.on('data', collect)
+    await waitForApi()
+    assert.equal((await request(account, 200, { token: other })).json.emailAvailable, false)
+    await request(account + '/forgot-password', 503, { method: 'POST', body: { email: address } })
+    assert.deepEqual((await request(assistant + '/availability', 200, { token: other })).json, { available: false, provider: null })
+    await request(assistant + '/suggest', 503, { method: 'POST', token: other, body: { task: 'grammar', content: 'My example paragraph.', consent: true } })
   } finally {
     if (api && api.exitCode === null) {
       const stopped = once(api, 'exit')
