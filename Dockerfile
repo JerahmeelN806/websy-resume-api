@@ -8,7 +8,7 @@ RUN npm ci --ignore-scripts && npx playwright-core install --with-deps chromium
 COPY src ./src
 COPY tsconfig.json ./
 RUN DATABASE_URL=postgresql://placeholder:placeholder@localhost:5432/placeholder npm run build \
-    && npm prune --omit=dev --ignore-scripts && chown -R node:node /app /opt/playwright
+    && npm prune --omit=dev --omit=optional --ignore-scripts && chown -R node:node /app /opt/playwright
 
 ENV NODE_ENV=production
 USER node

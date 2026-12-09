@@ -7,6 +7,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "prisma generate && tsc",
     "test:pdf": "node --test test/pdf-security.test.mjs",
+    "test": "node --test",
     "start": "node dist/src/index.js",
     "postinstall": "prisma generate",
     "prisma:generate": "prisma generate",
@@ -27,7 +28,6 @@
     "jsonwebtoken": "^9.0.3",
     "pg": "^8.16.3",
     "playwright-core": "^1.65.2",
-    "prisma": "^7.10.0",
     "zod": "^4.6.6"
   },
   "engines": {
@@ -40,6 +40,7 @@
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.5",
     "@types/pg": "^8.15.6",
+    "prisma": "^7.10.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
   }

@@ -2,6 +2,7 @@ import type { Request, Response } from 'express'
 import rateLimit from 'express-rate-limit'
 import { z } from 'zod'
 import { parseRendererOrigin, renderResumePdf } from '../lib/pdfRenderer.js'
+import type { DocumentInput } from '../lib/pdfRenderer.js'
 import { pdfFilename, pdfOptions } from '../lib/pdfOptions.js'
 import { prisma } from '../lib/prisma.js'
 
@@ -30,8 +31,13 @@ export async function exportResumePdf(req: Request, res: Response) {
   })
   if (res.destroyed) return
   if (!resume) return res.status(404).json({ error: { message: 'Resume not found.' } })
-  if (Buffer.byteLength(JSON.stringify(resume.data), 'utf8') > 200 * 1024) {
-    return res.status(422).json({ error: { message: 'This resume is too large to export.' } })
+  return sendDocumentPdf(res, { ...resume, paperSize: parsed.data.paperSize }, parsed.data.filename ?? `${resume.title}-Resume`)
+}
+
+export async function sendDocumentPdf(res: Response, document: DocumentInput, filename: string) {
+  if (res.destroyed) return
+  if (Buffer.byteLength(JSON.stringify(document.data), 'utf8') > 200 * 1024) {
+    return res.status(422).json({ error: { message: 'This document is too large to export.' } })
   }
   if (activeJobs >= 1) {
     res.set('Retry-After', '2')
@@ -46,11 +52,11 @@ export async function exportResumePdf(req: Request, res: Response) {
   try {
     const origin = parseRendererOrigin(process.env.PDF_RENDERER_ORIGIN)
     const pdf = await renderResumePdf(
-      { ...resume, paperSize: parsed.data.paperSize }, origin,
+      document, origin,
       AbortSignal.any([disconnected.signal, deadline]),
     )
     if (!res.destroyed) {
-      res.attachment(pdfFilename(parsed.data.filename ?? `${resume.title}-Resume`))
+      res.attachment(pdfFilename(filename))
       return res.type('application/pdf').send(pdf)
     }
   } catch {

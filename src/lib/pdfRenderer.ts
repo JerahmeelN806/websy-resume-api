@@ -2,7 +2,7 @@ import { chromium } from 'playwright-core'
 import type { Browser, Route } from 'playwright-core'
 
 export type PaperSize = 'A4' | 'Letter'
-type DocumentInput = { title: string; template: string; data: unknown; paperSize: PaperSize }
+export type DocumentInput = { title: string; template: string; data: unknown; paperSize: PaperSize; kind?: 'cover-letter' }
 
 const virtualOrigin = 'https://websy-pdf.invalid'
 const entryPath = '/pdf-renderer.html'

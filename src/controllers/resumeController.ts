@@ -12,8 +12,6 @@ const resumeSchema = z.object({
   title: z.string().trim().min(1).max(150),
   template: z.string().trim().min(1).max(50).optional(),
   data: jsonObjectSchema.optional(),
-  isPublic: z.boolean().optional(),
-  publicSlug: z.string().trim().min(3).max(100).nullable().optional(),
 })
 
 const paginationSchema = z.object({

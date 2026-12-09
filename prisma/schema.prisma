@@ -14,8 +14,16 @@ model User {
   email        String        @unique
   password     String
   createdAt    DateTime      @default(now())
+  emailVerifiedAt DateTime?
+  passwordChangedAt DateTime?
+  preferences Json @default("{}")
   resumes      Resume[]
   applications Application[]
+  coverLetters CoverLetter[]
+  achievements CareerAchievement[]
+  interviewPlans InterviewPreparation[]
+  sessions UserSession[]
+  accountTokens AccountToken[]
 }
 
 model Resume {
@@ -30,8 +38,34 @@ model Resume {
   updatedAt  DateTime @updatedAt
   user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   applications Application[]
+  share        ResumeShare?
+  versions     ResumeVersion[]
+  coverLetters CoverLetter[]
 
   @@index([userId])
+}
+
+model ResumeShare {
+  resumeId      String   @id
+  slug          String   @unique
+  contactFields String[] @default([])
+  updatedAt     DateTime @updatedAt
+  resume        Resume   @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+}
+
+model ResumeVersion {
+  id        String   @id @default(uuid())
+  resumeId  String
+  label     String?
+  kind      String
+  title     String
+  template  String
+  data      Json
+  createdAt DateTime @default(now())
+  resume    Resume   @relation(fields: [resumeId], references: [id], onDelete: Cascade)
+
+  @@index([resumeId, createdAt])
+  @@index([resumeId, kind, createdAt])
 }
 
 model Application {
@@ -42,11 +76,91 @@ model Application {
   role      String
   status    String   @default("applied")
   notes     String?
+  jobDescription String?
+  jobUrl         String?
+  salary         String?
+  appliedOn      DateTime? @db.Date
+  interviewOn    DateTime? @db.Date
+  followUpOn     DateTime? @db.Date
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   resume    Resume?  @relation(fields: [resumeId], references: [id], onDelete: SetNull)
+  coverLetters CoverLetter[]
+  interviewPlans InterviewPreparation[]
 
   @@index([userId])
   @@index([resumeId])
+  @@index([userId, status])
+}
+
+model CoverLetter {
+  id            String       @id @default(uuid())
+  userId        String
+  resumeId      String?
+  applicationId String?
+  title         String
+  data          Json         @default("{}")
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  resume        Resume?      @relation(fields: [resumeId], references: [id], onDelete: SetNull)
+  application   Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, updatedAt])
+  @@index([resumeId])
+  @@index([applicationId])
+}
+
+model CareerAchievement {
+  id          String   @id @default(uuid())
+  userId      String
+  category    String
+  title       String
+  content     String
+  fingerprint String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, fingerprint])
+  @@index([userId, category, updatedAt])
+}
+
+model InterviewPreparation {
+  id            String       @id @default(uuid())
+  userId        String
+  applicationId String?
+  title         String
+  data          Json         @default("{}")
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+  user          User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  application   Application? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+
+  @@index([userId, updatedAt])
+  @@index([applicationId])
+}
+
+model UserSession {
+  id        String   @id @default(uuid())
+  userId    String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  device    String?
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+}
+
+model AccountToken {
+  hash      String   @id
+  userId    String
+  kind      String
+  createdAt DateTime @default(now())
+  expiresAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, kind])
+  @@index([expiresAt])
 }
